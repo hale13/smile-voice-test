@@ -130,10 +130,19 @@ let recognition=null, listening=false, conversationHistory=[], activeController=
 let voiceSessionActive=false, waitingForReply=false, recognitionStarting=false, speechToken=0, speechUnlocked=false;
 let silenceTimers=[], silenceStartedAt=0, silenceNudgeCount=0;
 let audioContext=null, activeAudioSource=null, lastSpeechLanguage='en';
+let speechEndTimer=null, pendingVoiceText='';
 function setStatus(s,live=false){statusText.textContent=s;dot.classList.toggle('live',live)}
 function setCharacterState(state){document.querySelector('.scene').dataset.state=state}
 function displayHeard(text){heardText.textContent=text||'';heardBox.hidden=!showHeard.checked||!text}
 function clearSilenceTimers(){silenceTimers.forEach(id=>clearTimeout(id));silenceTimers=[]}
+function clearSpeechEndTimer(){if(speechEndTimer){clearTimeout(speechEndTimer);speechEndTimer=null;}pendingVoiceText='';}
+function finishVoiceUtterance(text){
+ const said=String(text||'').trim();if(!said||!voiceSessionActive||waitingForReply)return;
+ clearSpeechEndTimer();clearSilenceTimers();silenceStartedAt=0;silenceNudgeCount=0;
+ waitingForReply=true;displayHeard(said);setStatus('Smile đã nghe xong, đang trả lời…',true);
+ try{if(recognition)recognition.stop()}catch(e){}
+ reply(said,{source:'voice'});
+}
 function startSilenceWatch(){
  if(!voiceSessionActive)return;
  clearSilenceTimers();silenceStartedAt=Date.now();silenceNudgeCount=0;scheduleSilenceWatch();
@@ -298,7 +307,7 @@ const stories=[
 ];let storyIndex=0;
 function tellStory(){unlockSpeechFromTap();const prompt=stories[storyIndex++%stories.length];displayHeard('Tell me a story, Smile!');reply(prompt,{displayText:false})}
 function stopVoiceSession(message){
- clearSilenceTimers();silenceStartedAt=0;silenceNudgeCount=0;
+ clearSilenceTimers();clearSpeechEndTimer();silenceStartedAt=0;silenceNudgeCount=0;
  voiceSessionActive=false;waitingForReply=false;recognitionStarting=false;
  try{if(recognition)recognition.stop()}catch(e){}
  try{if('speechSynthesis' in window)speechSynthesis.cancel()}catch(e){}
@@ -315,9 +324,20 @@ function beginRecognition(){
   recognition.onstart=()=>{recognitionStarting=false;listening=true;setStatus('I’m listening… speak whenever you are ready',true);setCharacterState('listening');hint.textContent='🎧 Smile is listening. Take your time.';displayHeard('Listening…')};
   recognition.onresult=e=>{
    let interim='',finalText='';
-   for(let i=e.resultIndex;i<e.results.length;i++){const part=e.results[i][0]&&e.results[i][0].transcript||'';if(e.results[i].isFinal)finalText+=part;else interim+=part}
-   if(interim){clearSilenceTimers();silenceStartedAt=0;displayHeard(interim+' …')}
-   if(finalText.trim()&&!waitingForReply){clearSilenceTimers();silenceStartedAt=0;silenceNudgeCount=0;const said=finalText.trim();waitingForReply=true;displayHeard(said);setStatus('I heard you!');try{recognition.stop()}catch(e){}reply(said,{source:'voice'})}
+   // Read the complete current result list, not only resultIndex, so finalized
+   // Vietnamese words are retained while the browser continues refining a phrase.
+   for(let i=0;i<e.results.length;i++){const part=e.results[i][0]&&e.results[i][0].transcript||'';if(e.results[i].isFinal)finalText+=part+' ';else interim+=part+' ';}
+   const combined=(finalText+' '+interim).replace(/\s+/g,' ').trim();
+   if(!combined||waitingForReply)return;
+   pendingVoiceText=combined;displayHeard(combined+(interim?' …':''));
+   clearTimeout(speechEndTimer);speechEndTimer=null;
+   if(finalText.trim()&&!interim.trim()){
+    finishVoiceUtterance(combined);
+   }else{
+    // Some browsers keep Vietnamese speech in interim mode and never emit
+    // isFinal. Treat a short pause as the end of the child's turn.
+    speechEndTimer=setTimeout(()=>finishVoiceUtterance(pendingVoiceText),1700);
+   }
   };
   recognition.onnomatch=()=>{if(voiceSessionActive&&!waitingForReply){setStatus('I didn’t catch that. I’m still listening…');setTimeout(beginRecognition,400)}};
   recognition.onerror=e=>{
@@ -332,6 +352,7 @@ function beginRecognition(){
   };
   recognition.onend=()=>{
    recognitionStarting=false;listening=false;
+   if(speechEndTimer&&pendingVoiceText&&!waitingForReply){clearTimeout(speechEndTimer);speechEndTimer=null;finishVoiceUtterance(pendingVoiceText);return;}
    if(voiceSessionActive&&!waitingForReply&&!activeController&&!(('speechSynthesis' in window)&&speechSynthesis.speaking))setTimeout(beginRecognition,350);
   };
   recognition.start();
@@ -339,7 +360,7 @@ function beginRecognition(){
 }
 function startListening(){
  if(voiceSessionActive){stopVoiceSession();return}
- clearSilenceTimers();silenceStartedAt=0;silenceNudgeCount=0;
+ clearSilenceTimers();clearSpeechEndTimer();silenceStartedAt=0;silenceNudgeCount=0;
  voiceSessionActive=true;waitingForReply=false;listenBtn.textContent='⏹ Stop talking';setStatus('Bắt đầu trò chuyện tiếng Việt…',true);hint.textContent='🎧 Smile đang lắng nghe con bằng tiếng Việt.';unlockSpeechFromTap();beginRecognition();
 }
 function sendTyped(){unlockSpeechFromTap();const v=typed.value.trim();if(!v||sendBtn.disabled)return;typed.value='';reply(v)}
